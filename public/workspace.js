@@ -1076,19 +1076,25 @@ function connectionsView() {
   `;
 }
 function createConnection() {
+  const allBranchIds = state.branches.map((b) => b.id).join(',');
   showModal(
     'Add module connection',
     field(
       'Module',
-      '<select name="source"><option>DALICheck</option><option>DALIResolve</option><option>DALIAudit</option><option>DALIInsight</option></select>',
+      '<select name="source"><option>DALICheck</option><option>DALIAudit</option><option>DALIResolve</option><option>DALIInsight</option></select>',
     ) +
       field(
         'Connection label',
-        '<input name="name" maxlength="80" placeholder="e.g. DALICheck defense laptop" required>',
+        '<input name="name" maxlength="80" placeholder="e.g. DALICheck EC2 (52.63.107.32)" required>',
       ) +
       field(
         'Allowed branch',
         '<select name="branchId">' +
+          '<option value="' +
+          escapeHTML(allBranchIds) +
+          '">All branches (' +
+          state.branches.map((b) => escapeHTML(b.code || b.name)).join(', ') +
+          ')</option>' +
           state.branches
             .map(
               (b) =>
@@ -1103,21 +1109,33 @@ function createConnection() {
             .join('') +
           '</select>',
       ) +
-      '<p class="form-note">Only DALICheck can submit removals. Save the generated token privately in that module’s server environment.</p>',
+      field(
+        'Shared API key (optional — leave blank to auto-generate)',
+        '<input name="customKey" minlength="16" maxlength="256" placeholder="Paste an existing shared key or leave blank">',
+      ) +
+      '<p class="form-note">DALICheck can read inventory and submit stock removals; DALIAudit can read catalog, branches, inventory, and stock movements. Save the token in that module’s EC2 .env.</p>',
     'Create credential',
     async (data) => {
+      const branchIds = String(data.get('branchId') || '')
+        .split(',')
+        .map((n) => Number(n))
+        .filter((n) => Number.isInteger(n) && n > 0);
+      const customKey = String(data.get('customKey') || '').trim();
       const result = await api('/api/integration-clients', {
         source: data.get('source'),
         name: data.get('name'),
-        branchIds: [Number(data.get('branchId'))],
+        branchIds,
+        ...(customKey ? { customKey } : {}),
       });
       await loadWorkspace();
       showModal(
         'Copy the server token',
-        '<p class="form-note">Shown once. Do not paste into browser code or public documents.</p>' +
+        '<p class="form-note">Shown once. Put this in the other EC2 server’s .env as <code>STOCK_API_TOKEN</code> or <code>INTEGRATION_API_KEY</code> with <code>STOCK_API_BASE_URL=' +
+          escapeHTML(location.origin) +
+          '</code>.</p>' +
           field(
-            'Bearer token',
-            '<textarea rows="5" readonly>' + escapeHTML(result.token) + '</textarea>',
+            'API key / Bearer token',
+            '<textarea rows="4" readonly>' + escapeHTML(result.token) + '</textarea>',
           ),
         '',
         null,

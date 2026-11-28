@@ -43,6 +43,7 @@ const __dirname = dirname(__filename);
 const app = express();
 const PORT = process.env.PORT || 3000;
 
+app.set('trust proxy', 1);
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
 app.use('/api/integration/v1', integration);
@@ -64,7 +65,9 @@ app.use(
     cookie: {
       httpOnly: true,
       sameSite: 'lax',
-      secure: process.env.NODE_ENV === 'production',
+      secure: process.env.COOKIE_SECURE
+        ? process.env.COOKIE_SECURE === 'true'
+        : process.env.NODE_ENV === 'production',
       maxAge: 8 * 60 * 60 * 1000,
     },
   }),
@@ -171,7 +174,9 @@ export const startServer = (port = PORT) => {
 
 // Auto-start only when executed directly (node index.js).
 // When imported by electron/main.js, Electron manages the server lifecycle.
-const isDirectRun = process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href;
+const isDirectRun =
+  (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) ||
+  (process.env.pm_exec_path && import.meta.url === pathToFileURL(process.env.pm_exec_path).href);
 
 if (isDirectRun && !process.env.XIAN_ELECTRON) {
   startServer();

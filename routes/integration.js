@@ -52,14 +52,15 @@ router.use((req, res, next) => {
 });
 router.use(
   asyncHandler(async (req, res, next) => {
-    const token = req.apiKeyContract
-      ? req.get('x-api-key')
-      : req.get('authorization')?.match(/^Bearer (dstock_[a-f0-9-]{36}\.[A-Za-z0-9_-]{43})$/)?.[1];
+    const rawBearer = req.get('authorization')?.match(/^Bearer\s+([^\s]+)$/)?.[1];
+    const token = req.apiKeyContract ? req.get('x-api-key') : rawBearer;
     const id = token?.match(/^dstock_([a-f0-9-]{36})\.[A-Za-z0-9_-]{43}$/)?.[1];
     const client = id
       ? await IntegrationClient.findByPk(id)
-      : req.apiKeyContract && token?.length >= 32 && token.length <= 256
-        ? await IntegrationClient.findOne({ where: { tokenHash: tokenHash(token) } })
+      : token && token.length >= 16 && token.length <= 256
+        ? await IntegrationClient.findOne({
+            where: { tokenHash: tokenHash(token), active: true },
+          })
         : null;
     if (
       !client?.active ||

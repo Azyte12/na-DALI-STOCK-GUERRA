@@ -14,7 +14,7 @@ import {
 export const moduleScopes = Object.freeze({
   DALICheck: ['catalog:read', 'branches:read', 'inventory:read', 'stock:remove'],
   DALIResolve: ['catalog:read', 'branches:read'],
-  DALIAudit: ['catalog:read', 'branches:read'],
+  DALIAudit: ['catalog:read', 'branches:read', 'inventory:read', 'movements:read'],
   DALIInsight: ['catalog:read', 'branches:read', 'inventory:read', 'movements:read'],
 });
 export class IntegrationError extends Error {
@@ -54,13 +54,18 @@ export async function createIntegrationClient(user, input, suppliedKey) {
   const branchIds = [...new Set(input.branchIds)];
   if ((await Branch.count({ where: { id: { [Op.in]: branchIds } } })) !== branchIds.length)
     fail(422, 'UNKNOWN_BRANCH', 'A selected branch does not exist.');
+  const customKey =
+    suppliedKey ||
+    (typeof input.customKey === 'string' && input.customKey.trim()
+      ? input.customKey.trim()
+      : undefined);
   const id = randomUUID(),
-    token = suppliedKey || `dstock_${id}.${randomBytes(32).toString('base64url')}`;
+    token = customKey || `dstock_${id}.${randomBytes(32).toString('base64url')}`;
   if (
-    suppliedKey &&
-    (typeof suppliedKey !== 'string' || suppliedKey.length < 32 || suppliedKey.length > 256)
+    customKey &&
+    (typeof customKey !== 'string' || customKey.length < 16 || customKey.length > 256)
   )
-    fail(422, 'INVALID_CREDENTIAL', 'A supplied module key must contain 32–256 characters.');
+    fail(422, 'INVALID_CREDENTIAL', 'A supplied module key must contain 16–256 characters.');
   const client = await sequelize.transaction(async (transaction) => {
     const client = await IntegrationClient.create(
       {

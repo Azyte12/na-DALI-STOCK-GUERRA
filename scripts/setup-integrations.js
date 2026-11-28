@@ -40,29 +40,28 @@ try {
     throw new Error('Use a server origin such as http://192.168.1.20:3000');
   const admin = await User.findOne({ where: { role: 'admin' }, order: [['id', 'ASC']] });
   const branch = await Branch.findOne({ where: { name: branchName } });
+  const allBranches = await Branch.findAll({ order: [['id', 'ASC']] });
+  const allBranchIds = allBranches.map((b) => b.id);
   if (!admin || !branch?.code)
     throw new Error('Run migrations and create an administrator and branch first.');
-  if (selectedModule !== 'DALIResolve' && process.env.DALICHECK_API_KEY) {
+  for (const [source, envKey, label] of [
+    ['DALICheck', process.env.DALICHECK_API_KEY, 'DALICheck EC2 (52.63.107.32)'],
+    ['DALIAudit', process.env.DALIAUDIT_API_KEY, 'DALIAudit EC2 shared key'],
+  ]) {
+    if (!envKey) continue;
     const existingSharedKey = await IntegrationClient.findOne({
-      where: { tokenHash: tokenHash(process.env.DALICHECK_API_KEY) },
+      where: { tokenHash: tokenHash(envKey) },
     });
     if (existingSharedKey) {
-      if (
-        existingSharedKey.source !== 'DALICheck' ||
-        !existingSharedKey.active ||
-        !existingSharedKey.branchIds.includes(branch.id)
-      )
-        throw new Error(
-          'The configured DALICheck key has a conflicting or revoked registration. Review it in Connections.',
-        );
-      console.log('DALICheck shared API key registration preserved.');
+      await existingSharedKey.update({ active: true, branchIds: allBranchIds });
+      console.log(`${source} shared API key registration active across all branches.`);
     } else {
       await createIntegrationClient(
         admin,
-        { name: 'DALICheck shared local key', source: 'DALICheck', branchIds: [branch.id] },
-        process.env.DALICHECK_API_KEY,
+        { name: label, source, branchIds: allBranchIds },
+        envKey,
       );
-      console.log('DALICheck .env API key registered for this branch (key not printed).');
+      console.log(`${source} .env API key registered for all branches (key not printed).`);
     }
   }
   const directory = path.resolve('.local-integrations');
