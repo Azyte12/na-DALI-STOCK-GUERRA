@@ -2,6 +2,10 @@
 
 Multi-branch inventory and replenishment management built with XianFire, Express, Sequelize and MySQL. The magenta-and-white UI now reads and writes shared database records instead of browser localStorage.
 
+For the complete module inventory, current API contract, team handoff template, and local/EC2 integration plan, see [implementation.md](implementation.md). Proposed integrations are clearly separated from implemented behavior.
+
+**Local defense connection:** DALIStock now provides a branch-scoped Bearer-token integration API, duplicate-safe relative removals and an admin **Connections** page. Follow [the local connection guide](docs/integration/local-connection.md) for credentials, teammate setup, the exact implemented contract and a labeled demonstration. The actual apps on the other laptops must still add the provided server client calls; the standalone demo is not those apps.
+
 ## Local setup
 
 Requirements: Node.js 20.12+ and MySQL 8 (Laragon's MySQL 8.4 is supported).
@@ -69,4 +73,4 @@ Unit/UI tests verify API loading, filters, CSRF headers, failure handling and pa
 - `routes/api.js`: authenticated persistence endpoints.
 - `public/workspace.js`: dashboard and forms connected to the API.
 
-The schema follows the supplied DALIStock system diagrams. Draft/revision requests, a management/manager role hierarchy, multi-item request forms, supplier communication and historical analytics remain future work. The current `admin` role performs approval duties. Brand colors approximate the magenta identity at https://dali.ph; they are not a published official brand specification.
+The schema follows the supplied DALIStock system diagrams. Draft/revision requests, a management/manager role hierarchy, multi-item request forms, supplier communication and historical analytics remain future work. The current `admin` role performs approval duties. The brand palette uses `#B21984`, sampled from the supplied DALI logo, with matching lighter and darker shades. These sampled colors are not a published official brand specification.

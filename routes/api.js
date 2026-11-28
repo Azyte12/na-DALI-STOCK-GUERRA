@@ -1,5 +1,9 @@
 import express from 'express';
 import {
+  createIntegrationClient,
+  revokeIntegrationClient,
+} from '../services/integrationService.js';
+import {
   asyncHandler,
   requireUser,
   requireWriter,
@@ -14,6 +18,7 @@ import {
   createRequest,
   changeRequest,
   receiveDelivery,
+  createReturnShipment,
   updateUserAccess,
 } from '../services/inventoryService.js';
 const api = express.Router();
@@ -26,6 +31,25 @@ api.get(
   }),
 );
 api.use(checkCsrf, requireWriter);
+api.post(
+  '/integration-clients',
+  requireAdmin,
+  asyncHandler(async (req, res) => {
+    res.set('Cache-Control', 'no-store');
+    res.status(201).json({
+      ...(await createIntegrationClient(req.user, req.body)),
+      message: 'Integration credential created. Copy the token now; it cannot be retrieved later.',
+    });
+  }),
+);
+api.post(
+  '/integration-clients/:id/revoke',
+  requireAdmin,
+  asyncHandler(async (req, res) => {
+    await revokeIntegrationClient(req.user, req.params.id);
+    res.json({ message: 'Integration credential revoked.' });
+  }),
+);
 api.post(
   '/users/:id/access',
   requireAdmin,
@@ -61,6 +85,15 @@ api.post(
   asyncHandler(async (req, res) => {
     await receiveDelivery(req.user, req.params.reference, req.body);
     res.json({ message: 'Delivery recorded. Inventory updated.' });
+  }),
+);
+api.post(
+  '/requests/:reference/return',
+  asyncHandler(async (req, res) => {
+    const returnShipment = await createReturnShipment(req.user, req.params.reference, req.body);
+    res.status(201).json({
+      message: `Return shipment RET-${returnShipment.id} recorded.`,
+    });
   }),
 );
 api.post(

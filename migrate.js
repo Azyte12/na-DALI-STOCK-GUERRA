@@ -1,7 +1,7 @@
-﻿import mysql from 'mysql2/promise';
+import mysql from 'mysql2/promise';
 import { DataTypes } from 'sequelize';
 import { databaseConfig as db } from './config/env.js';
-import { sequelize } from './models/inventoryModels.js';
+import { sequelize, Branch } from './models/inventoryModels.js';
 let connection;
 try {
   if (!/^[a-zA-Z0-9_]+$/.test(db.database))
@@ -25,11 +25,65 @@ try {
       await qi.addColumn('Users', 'branchId', { type: DataTypes.INTEGER, allowNull: true });
   }
   await sequelize.sync();
+  const branchColumns = await qi.describeTable('Branches');
+  if (!branchColumns.code)
+    await qi.addColumn('Branches', 'code', { type: DataTypes.STRING(32), allowNull: true });
+  for (const branch of await Branch.findAll({ order: [['id', 'ASC']] })) {
+    if (!branch.code) await branch.update({ code: `BR-${String(branch.id).padStart(3, '0')}` });
+  }
+  const branchIndexes = await qi.showIndex('Branches');
+  if (
+    !branchIndexes.some(
+      (index) => index.unique && index.fields.length === 1 && index.fields[0].attribute === 'code',
+    )
+  ) {
+    await qi.addIndex('Branches', ['code'], { unique: true, name: 'branches_code_unique' });
+  }
+  for (const table of ['StockMovements', 'AuditLogs']) {
+    const columns = await qi.describeTable(table);
+    if (!columns.integrationClientId)
+      await qi.addColumn(table, 'integrationClientId', {
+        type: DataTypes.UUID,
+        allowNull: true,
+        references: { model: 'IntegrationClients', key: 'id' },
+        onDelete: 'RESTRICT',
+        onUpdate: 'CASCADE',
+      });
+    if (!columns.userId.allowNull)
+      await qi.changeColumn(table, 'userId', { type: DataTypes.INTEGER, allowNull: true });
+  }
   const movementColumns = await qi.describeTable('StockMovements');
-  if (!movementColumns.type.type.includes('Adjustment')) {
+  if (
+    !movementColumns.type.type.includes('Integration') ||
+    !movementColumns.type.type.includes('Return')
+  ) {
     await qi.changeColumn('StockMovements', 'type', {
-      type: DataTypes.ENUM('Opening', 'Delivery', 'Adjustment'),
+      type: DataTypes.ENUM('Opening', 'Delivery', 'Adjustment', 'Return', 'Integration'),
       allowNull: false,
+    });
+  }
+  const requestColumns = await qi.describeTable('ReplenishmentRequests');
+  if (!requestColumns.status.type.includes('Returned')) {
+    await qi.changeColumn('ReplenishmentRequests', 'status', {
+      type: DataTypes.ENUM(
+        'Pending approval',
+        'Approved',
+        'Rejected',
+        'Ordered',
+        'Partially received',
+        'Completed',
+        'Returned',
+      ),
+      allowNull: false,
+      defaultValue: 'Pending approval',
+    });
+  }
+  const requestItemColumns = await qi.describeTable('RequestItems');
+  if (!requestItemColumns.returned) {
+    await qi.addColumn('RequestItems', 'returned', {
+      type: DataTypes.INTEGER.UNSIGNED,
+      allowNull: false,
+      defaultValue: 0,
     });
   }
   for (const [name, definition] of Object.entries({

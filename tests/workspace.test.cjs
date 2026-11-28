@@ -1,4 +1,4 @@
-﻿const { test } = require('node:test');
+const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { readFileSync } = require('node:fs');
 const vm = require('node:vm');
@@ -88,16 +88,37 @@ test('workspace loads API records and filters by branch and product', async () =
   assert.equal(app.nodes.get('#profile-name').textContent, 'Test Admin');
 });
 
-test('unassigned accounts see a pending notice; visitors see read-only access', async () => {
+test('unassigned accounts see a pending notice; visitors and staff do not see admin tabs', async () => {
   const app = await workspace();
   app.run("state.user.role='staff';state.branches=[];current='overview';render()");
   assert.match(app.nodes.get('#content').innerHTML, /Branch assignment pending/);
   assert.equal(app.nodes.get('#new-request').hidden, true);
   assert.doesNotMatch(app.nodes.get('#navigation').innerHTML, /href="#users"/);
+  assert.doesNotMatch(app.nodes.get('#navigation').innerHTML, /href="#connections"/);
+  assert.doesNotMatch(app.nodes.get('#navigation').innerHTML, /href="#reports"/);
+  assert.doesNotMatch(app.nodes.get('#navigation').innerHTML, /href="#audit"/);
+  assert.doesNotMatch(app.nodes.get('#content').innerHTML, /All activity/);
+  app.run("current='reports';render()");
+  assert.equal(app.run('current'), 'overview');
+  app.run("current='audit';render()");
+  assert.equal(app.run('current'), 'overview');
   app.run("state.user.role='visitors';state.branches=[{id:1,name:'Calapan'}];render()");
   assert.match(app.nodes.get('#content').innerHTML, /Visitor access/);
   assert.doesNotMatch(app.nodes.get('#content').innerHTML, /Branch assignment pending/);
+  assert.doesNotMatch(app.nodes.get('#navigation').innerHTML, /href="#reports"/);
+  assert.doesNotMatch(app.nodes.get('#navigation').innerHTML, /href="#audit"/);
   app.run("current='users';render()");
+  assert.equal(app.run('current'), 'overview');
+});
+
+test('connections page shows machine outcomes and never fabricates a connected peer', async () => {
+  const app = await workspace();
+  app.run("state.connections={clients:[],events:[]};current='connections';render()");
+  assert.match(app.nodes.get('#content').innerHTML, /No module credentials yet/);
+  assert.match(app.nodes.get('#content').innerHTML, /No stock events received/);
+  assert.match(app.nodes.get('#navigation').innerHTML, /href="#connections"/);
+  assert.equal(app.nodes.get('#new-request').hidden, true);
+  app.run("state.user.role='staff';current='connections';render()");
   assert.equal(app.run('current'), 'overview');
 });
 
@@ -114,9 +135,16 @@ test('administrator can submit branch access assignments from Users', async () =
   assert.deepEqual(JSON.parse(call.options.body), { role: 'staff', branchId: 1 });
 });
 
-test('request saves use the API and CSRF token; rejected saves do not change displayed data', async () => {
+test('request modal provides searchable item, branch and stock options and saves via API', async () => {
   const app = await workspace();
   app.run('requestModal(2)');
+  assert.match(app.nodes.get('#modal-body').innerHTML, /restock-search-drop/);
+  assert.match(app.nodes.get('#modal-body').innerHTML, /restock-drop-list/);
+  assert.match(app.nodes.get('#modal-body').innerHTML, /search-drop-item/);
+  assert.match(app.nodes.get('#modal-body').innerHTML, /restock-branch/);
+  assert.match(app.nodes.get('#modal-body').innerHTML, /Item being restocked/);
+  assert.match(app.nodes.get('#modal-body').innerHTML, /Daily Fresh Milk/);
+  assert.equal(app.run("filterRestockProducts('Roxas', 'low', 'coffee').length"), 1);
   await app.run(
     "modalAction(new Map([['productId','2'],['quantity','30'],['supplier','Mindoro Wholesale']]))",
   );
@@ -137,20 +165,45 @@ test('database failure displays a retry action instead of substituting sample da
   assert.equal(app.run('state.products.length'), 0);
 });
 
-test('stock editing submits the selected branch inventory count, reason and original count', async () => {
+test('stock adjustment uses Adjust stock terminology and requires password authorization', async () => {
   const app = await workspace();
+  app.run("current='inventory';render()");
+  assert.match(app.nodes.get('#content').innerHTML, /Adjust stock/);
+  assert.doesNotMatch(app.nodes.get('#content').innerHTML, /Edit stock/);
   const original = app.run('productById(1).stock');
   app.run('adjustStockModal(1)');
+  assert.equal(app.nodes.get('#modal-title').textContent, 'Adjust branch stock');
   assert.match(app.nodes.get('#modal-body').innerHTML, /Calapan/);
   assert.match(app.nodes.get('#modal-body').innerHTML, /Current stock/);
-  await app.run("modalAction(new Map([['stock','3'],['reason','Daily count after sales']]))");
+  assert.match(app.nodes.get('#modal-body').innerHTML, /Authorization password/);
+  await app.run(
+    "modalAction(new Map([['stock','3'],['reason','Daily count after sales'],['password','Test-password-12345']]))",
+  );
   const call = app.calls.find((c) => c.path === '/api/inventory/1/adjust');
   const body = JSON.parse(call.options.body);
   assert.equal(body.stock, 3);
   assert.equal(body.expectedStock, original);
   assert.equal(body.reason, 'Daily count after sales');
+  assert.equal(body.password, 'Test-password-12345');
   assert.match(body.adjustmentKey, /^[0-9a-f-]{36}$/);
   assert.equal(call.options.headers['X-CSRF-Token'], 'test-token');
+});
+
+test('return shipment modal submits defective or missing delivery details', async () => {
+  const app = await workspace();
+  app.run("returnModal('REQ-1002')");
+  assert.equal(app.nodes.get('#modal-title').textContent, 'Record return shipment');
+  assert.match(app.nodes.get('#modal-body').innerHTML, /Defective \/ damaged/);
+  assert.match(app.nodes.get('#modal-body').innerHTML, /Missing \/ below quoted order/);
+  await app.run(
+    "modalAction(new Map([['requestId','REQ-1002'],['issueType','Missing / below quoted order'],['quantity','10'],['reason','10 units missing from quoted order']]))",
+  );
+  const call = app.calls.find((c) => c.path === '/api/requests/REQ-1002/return');
+  const body = JSON.parse(call.options.body);
+  assert.equal(body.quantity, 10);
+  assert.equal(body.issueType, 'Missing / below quoted order');
+  assert.equal(body.reason, '10 units missing from quoted order');
+  assert.match(body.returnKey, /^[0-9a-f-]{36}$/);
 });
 
 test('password hashes verify without the native bcrypt dependency', async () => {

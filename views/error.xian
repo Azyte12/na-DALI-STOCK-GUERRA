@@ -4,12 +4,18 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width,initial-scale=1" />
     <title>{{title}}</title>
-    <link rel="stylesheet" href="/workspace.css?v=readable-stock" />
+    <link rel="stylesheet" href="/workspace.css?v=logo-palette" />
   </head>
   <body class="auth-page">
     <main class="auth-card panel">
-      <a class="auth-brand" href="/">
-        DALI
+      <a class="auth-brand" href="/" aria-label="DALIStock home">
+        <img
+          class="dali-logo"
+          src="/images/dali-logo.png"
+          alt="DALI Everyday Grocery"
+          width="110"
+          height="182"
+        />
         <span>Stock</span>
       </a>
       <h1>Let's get you connected.</h1>

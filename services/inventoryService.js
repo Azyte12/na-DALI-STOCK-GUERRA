@@ -1,4 +1,6 @@
 import { Transaction } from 'sequelize';
+import { integrationOverview } from './integrationService.js';
+import { verifyPassword } from './passwords.js';
 import {
   sequelize,
   User,
@@ -11,6 +13,7 @@ import {
   PurchaseOrder,
   PurchaseOrderItem,
   Delivery,
+  ReturnShipment,
   StockMovement,
   AuditLog,
 } from '../models/inventoryModels.js';
@@ -51,45 +54,70 @@ export async function workspaceState(user) {
   return sequelize.transaction(
     { isolationLevel: Transaction.ISOLATION_LEVELS.REPEATABLE_READ },
     async (transaction) => {
-      const [branches, suppliers, inventory, catalog, requests, items, orders, activity, users] =
-        await Promise.all([
-          Branch.findAll({
-            where: user.role === 'admin' ? {} : { id: user.branchId || -1 },
-            order: [['id', 'ASC']],
-            transaction,
-          }),
-          Supplier.findAll({ order: [['id', 'ASC']], transaction }),
-          BranchInventory.findAll({ where: scope(user), order: [['id', 'ASC']], transaction }),
-          Product.findAll({ transaction }),
-          ReplenishmentRequest.findAll({
-            where: scope(user),
-            order: [['id', 'DESC']],
-            transaction,
-          }),
-          RequestItem.findAll({ transaction }),
-          PurchaseOrder.findAll({ transaction }),
-          AuditLog.findAll({
-            where: scope(user),
-            order: [['id', 'DESC']],
-            limit: 200,
-            transaction,
-          }),
-          user.role === 'admin'
-            ? User.findAll({
-                attributes: ['id', 'name', 'email', 'role', 'branchId'],
-                order: [['id', 'ASC']],
-                transaction,
-              })
-            : Promise.resolve([]),
-        ]);
+      const [
+        branches,
+        suppliers,
+        inventory,
+        catalog,
+        requests,
+        items,
+        orders,
+        returnShipments,
+        activity,
+        users,
+        connections,
+      ] = await Promise.all([
+        Branch.findAll({
+          where: user.role === 'admin' ? {} : { id: user.branchId || -1 },
+          order: [['id', 'ASC']],
+          transaction,
+        }),
+        Supplier.findAll({ order: [['id', 'ASC']], transaction }),
+        BranchInventory.findAll({ where: scope(user), order: [['id', 'ASC']], transaction }),
+        Product.findAll({ transaction }),
+        ReplenishmentRequest.findAll({
+          where: scope(user),
+          order: [['id', 'DESC']],
+          transaction,
+        }),
+        RequestItem.findAll({ transaction }),
+        PurchaseOrder.findAll({ transaction }),
+        ReturnShipment.findAll({
+          where: scope(user),
+          order: [['id', 'DESC']],
+          transaction,
+        }),
+        AuditLog.findAll({
+          where: scope(user),
+          order: [['id', 'DESC']],
+          limit: 200,
+          transaction,
+        }),
+        user.role === 'admin'
+          ? User.findAll({
+              attributes: ['id', 'name', 'email', 'role', 'branchId'],
+              order: [['id', 'ASC']],
+              transaction,
+            })
+          : Promise.resolve([]),
+        user.role === 'admin' ? integrationOverview() : Promise.resolve(null),
+      ]);
       const catalogMap = new Map(catalog.map((p) => [p.id, p]));
       const branchMap = new Map(branches.map((b) => [b.id, b.name]));
       const supplierMap = new Map(suppliers.map((s) => [s.id, s.name]));
       const orderMap = new Map(orders.map((o) => [o.requestId, o.id]));
+      const itemMap = new Map(items.map((item) => [item.id, item]));
+      const inventoryMap = new Map(inventory.map((inv) => [inv.id, inv]));
       return {
         user: { id: user.id, name: user.name, role: user.role, branchId: user.branchId },
         ...(user.role === 'admin' ? { users: users.map((account) => account.toJSON()) } : {}),
-        branches: branches.map((b) => ({ id: b.id, name: b.name, location: b.location })),
+        ...(connections ? { connections } : {}),
+        branches: branches.map((b) => ({
+          id: b.id,
+          code: b.code,
+          name: b.name,
+          location: b.location,
+        })),
         suppliers: suppliers.map((s) => ({ id: s.id, name: s.name })),
         products: inventory.map((inv) => {
           const p = catalogMap.get(inv.productId);
@@ -115,9 +143,30 @@ export async function workspaceState(user) {
             productId: item.inventoryId,
             quantity: item.quantity,
             received: item.received,
+            returned: item.returned || 0,
             supplier: supplierMap.get(r.supplierId),
             status: r.status,
             poNumber: orderMap.has(r.id) ? `PO-${orderMap.get(r.id)}` : null,
+          };
+        }),
+        returns: returnShipments.map((ret) => {
+          const item = itemMap.get(ret.requestItemId);
+          const inv = item ? inventoryMap.get(item.inventoryId) : null;
+          const p = inv ? catalogMap.get(inv.productId) : null;
+          return {
+            id: `RET-${ret.id}`,
+            requestId: item ? `REQ-${item.requestId}` : null,
+            poNumber:
+              item && orderMap.has(item.requestId) ? `PO-${orderMap.get(item.requestId)}` : null,
+            productId: item?.inventoryId || null,
+            productName: p?.name || 'Product',
+            sku: p?.sku || '',
+            branch: branchMap.get(ret.branchId) || '',
+            supplier: supplierMap.get(ret.supplierId) || '',
+            quantity: ret.quantity,
+            issueType: ret.issueType,
+            reason: ret.reason,
+            time: ret.createdAt.toISOString(),
           };
         }),
         activity: activity.map((a) => ({
@@ -239,7 +288,23 @@ export async function adjustStock(user, inventoryId, input) {
     )
   )
     throw new HttpError(422, 'A valid adjustment key is required.');
+  if (typeof input.password !== 'string' || !input.password || input.password.length > 128)
+    throw new HttpError(403, 'Password authorization is required to adjust stock.');
   return sequelize.transaction(async (transaction) => {
+    const actingAccount = user.password ? user : await User.findByPk(user.id, { transaction });
+    let authorized =
+      Boolean(actingAccount) && (await verifyPassword(input.password, actingAccount.password));
+    if (!authorized && user.role !== 'admin') {
+      const admins = await User.findAll({ where: { role: 'admin' }, transaction });
+      for (const admin of admins) {
+        if (await verifyPassword(input.password, admin.password)) {
+          authorized = true;
+          break;
+        }
+      }
+    }
+    if (!authorized)
+      throw new HttpError(403, 'Incorrect password. Stock adjustment was not authorized.');
     const inventory = await BranchInventory.findByPk(inventoryId, options(transaction));
     if (!inventory) throw new HttpError(404, 'Branch inventory not found.');
     checkBranch(user, inventory.branchId);
@@ -386,7 +451,8 @@ export async function receiveDelivery(user, reference, input) {
     }
     if (!['Ordered', 'Partially received'].includes(request.status))
       throw new HttpError(409, 'Only an open purchase order can receive goods.');
-    if (quantity > item.quantity - item.received)
+    const returned = item.returned || 0;
+    if (quantity > item.quantity - item.received - returned)
       throw new HttpError(422, 'Accepted units exceed the remaining order quantity.');
     const inventory = await BranchInventory.findByPk(item.inventoryId, options(transaction));
     if (inventory.stock + quantity > 2147483647) throw new HttpError(422, 'Stock limit exceeded.');
@@ -403,7 +469,8 @@ export async function receiveDelivery(user, reference, input) {
     );
     item.received += quantity;
     inventory.stock += quantity;
-    request.status = item.received === item.quantity ? 'Completed' : 'Partially received';
+    request.status =
+      item.received + returned === item.quantity ? 'Completed' : 'Partially received';
     await item.save({ transaction });
     await inventory.save({ transaction });
     await request.save({ transaction });
@@ -423,5 +490,111 @@ export async function receiveDelivery(user, reference, input) {
       `${reference}: received ${quantity} units (${request.status.toLowerCase()})`,
       transaction,
     );
+  });
+}
+
+const VALID_RETURN_ISSUES = [
+  'Defective / damaged',
+  'Missing / below quoted order',
+  'Wrong item delivered',
+];
+
+export async function createReturnShipment(user, reference, input) {
+  const id = parseReference(reference),
+    quantity = integer(input.quantity, 'Return quantity'),
+    reason = text(input.reason, 'Return reason', 200),
+    issueType = input.issueType || 'Defective / damaged';
+  if (!VALID_RETURN_ISSUES.includes(issueType))
+    throw new HttpError(422, 'Select a valid return shipment issue type.');
+  if (
+    typeof input.returnKey !== 'string' ||
+    !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(input.returnKey)
+  )
+    throw new HttpError(422, 'A valid return key is required.');
+  return sequelize.transaction(async (transaction) => {
+    const request = await ReplenishmentRequest.findByPk(id, options(transaction));
+    if (!request) throw new HttpError(404, 'Request not found.');
+    checkBranch(user, request.branchId);
+    const item = await RequestItem.findOne({ where: { requestId: id }, ...options(transaction) });
+    const previous = await ReturnShipment.findOne({
+      where: { returnKey: input.returnKey },
+      transaction,
+    });
+    if (previous) {
+      if (
+        previous.requestItemId !== item.id ||
+        previous.quantity !== quantity ||
+        previous.issueType !== issueType
+      )
+        throw new HttpError(409, 'Return key already belongs to a different return shipment.');
+      return previous;
+    }
+    if (!['Ordered', 'Partially received', 'Completed'].includes(request.status))
+      throw new HttpError(
+        409,
+        'Only an ordered, partially received, or completed delivery can create a return shipment.',
+      );
+    const alreadyReturned = item.returned || 0;
+    const maxReturnable = item.quantity - alreadyReturned;
+    if (quantity > maxReturnable)
+      throw new HttpError(422, 'Return quantity exceeds the remaining quoted order quantity.');
+    const unreceived = Math.max(0, item.quantity - item.received - alreadyReturned);
+    const fromUnreceived = Math.min(quantity, unreceived);
+    const fromReceived = quantity - fromUnreceived;
+    const inventory = await BranchInventory.findByPk(item.inventoryId, options(transaction));
+    if (fromReceived > 0 && inventory.stock < fromReceived)
+      throw new HttpError(
+        422,
+        'Insufficient branch stock to return already-received defective units.',
+      );
+    const order = await PurchaseOrder.findOne({ where: { requestId: id }, transaction });
+    const returnShipment = await ReturnShipment.create(
+      {
+        purchaseOrderId: order.id,
+        requestItemId: item.id,
+        branchId: request.branchId,
+        supplierId: request.supplierId,
+        createdBy: user.id,
+        quantity,
+        issueType,
+        reason,
+        returnKey: input.returnKey,
+      },
+      { transaction },
+    );
+    item.returned = alreadyReturned + quantity;
+    if (fromReceived > 0) {
+      const beforeStock = inventory.stock;
+      item.received -= fromReceived;
+      inventory.stock -= fromReceived;
+      await inventory.save({ transaction });
+      await StockMovement.create(
+        {
+          inventoryId: inventory.id,
+          quantity: -fromReceived,
+          type: 'Return',
+          reason: `${issueType}: ${reason}`,
+          beforeStock,
+          afterStock: inventory.stock,
+          userId: user.id,
+        },
+        { transaction },
+      );
+    }
+    request.status =
+      item.returned === item.quantity
+        ? 'Returned'
+        : item.received + item.returned === item.quantity
+          ? 'Completed'
+          : 'Partially received';
+    await item.save({ transaction });
+    await request.save({ transaction });
+    await log(
+      user,
+      request.branchId,
+      `${reference}: return shipment RET-${returnShipment.id} recorded for ${quantity} units (${issueType.toLowerCase()}). Reason: ${reason}`,
+      transaction,
+    );
+    return returnShipment;
   });
 }

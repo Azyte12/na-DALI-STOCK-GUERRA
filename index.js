@@ -33,6 +33,7 @@ import hbs from 'hbs';
 import './config/env.js';
 import { DatabaseSessionStore } from './services/sessionStore.js';
 import api from './routes/api.js';
+import integration from './routes/integration.js';
 import { fileURLToPath, pathToFileURL } from 'url';
 import { dirname } from 'path';
 
@@ -44,6 +45,7 @@ const PORT = process.env.PORT || 3000;
 
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
+app.use('/api/integration/v1', integration);
 app.use(express.static(path.join(process.cwd(), 'public')));
 
 app.use(
@@ -135,6 +137,20 @@ app.use((error, req, res, next) => {
         ? 'Database unavailable. Start MySQL and run npm run migrate.'
         : 'Unable to save this change. Please try again.';
   console.error('Request failed:', error.name, error.original?.code || error.status || '');
+  if (req.originalUrl.startsWith('/api/integration/v1')) {
+    return res.status(status).json({
+      error: {
+        code:
+          status === 400 ? 'INVALID_JSON' : status === 413 ? 'PAYLOAD_TOO_LARGE' : 'INTERNAL_ERROR',
+        message:
+          status === 400
+            ? 'Send a valid JSON request body.'
+            : status === 413
+              ? 'Request body is too large.'
+              : 'The request could not be completed.',
+      },
+    });
+  }
   if (req.originalUrl.startsWith('/api')) return res.status(status).json({ error: message });
   res.status(status).render('error', { title: 'DALIStock', message });
 });

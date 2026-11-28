@@ -22,8 +22,8 @@ test('MySQL API persists the stock lifecycle, rejects unauthorized changes, and 
   let server;
   try {
     await m.sequelize.sync();
-    const a = await m.Branch.create({ name: 'Branch A' });
-    const b = await m.Branch.create({ name: 'Branch B' });
+    const a = await m.Branch.create({ name: 'Branch A', code: 'BR-001' });
+    const b = await m.Branch.create({ name: 'Branch B', code: 'BR-002' });
     await m.Supplier.create({ name: 'Test supplier' });
     const password = 'Test-password-12345';
     const hashed = await hashPassword(password);
@@ -169,8 +169,26 @@ test('MySQL API persists the stock lifecycle, rejects unauthorized changes, and 
       stock: 11,
       expectedStock: 15,
       reason: 'Daily count after sales',
+      password,
       adjustmentKey: randomUUID(),
     };
+    assert.equal(
+      (
+        await call(
+          `/inventory/${inventoryId}/adjust`,
+          { ...adjustment, password: 'wrong-password' },
+          staff,
+        )
+      ).status,
+      403,
+      'wrong password must reject stock adjustment',
+    );
+    assert.equal(
+      (await call(`/inventory/${inventoryId}/adjust`, { ...adjustment, password: '' }, staff))
+        .status,
+      403,
+      'missing password must reject stock adjustment',
+    );
     assert.equal((await call(`/inventory/${inventoryId}/adjust`, adjustment, visitor)).status, 403);
     assert.equal(
       (
@@ -222,7 +240,13 @@ test('MySQL API persists the stock lifecycle, rejects unauthorized changes, and 
       [8, 9].map((stock) =>
         call(
           `/inventory/${inventoryId}/adjust`,
-          { stock, expectedStock: 11, reason: 'Physical count', adjustmentKey: randomUUID() },
+          {
+            stock,
+            expectedStock: 11,
+            reason: 'Physical count',
+            password,
+            adjustmentKey: randomUUID(),
+          },
           staff,
         ),
       ),
@@ -231,11 +255,37 @@ test('MySQL API persists the stock lifecycle, rejects unauthorized changes, and 
     state = (await call('/workspace')).data;
     const afterRace = state.products.find((p) => p.id === inventoryId).stock;
     assert.ok([8, 9].includes(afterRace));
+    // Test return shipment on already-received delivery (defective units returned from stock).
+    const returnPayload = {
+      quantity: 2,
+      issueType: 'Defective / damaged',
+      reason: '2 bags damaged in transit',
+      returnKey: randomUUID(),
+    };
+    assert.equal((await call(`/requests/${id}/return`, returnPayload, visitor)).status, 403);
+    assert.equal((await call(`/requests/${id}/return`, returnPayload, staff)).status, 201);
+    assert.equal(
+      (await call(`/requests/${id}/return`, returnPayload, staff)).status,
+      201,
+      'return shipment retry is idempotent',
+    );
+    state = (await call('/workspace')).data;
+    assert.equal(state.products.find((p) => p.id === inventoryId).stock, afterRace - 2);
+    assert.equal(state.requests[0].returned, 2);
+    assert.equal(state.requests[0].received, 8);
+    assert.equal(state.returns.length, 1);
+    assert.equal(state.returns[0].issueType, 'Defective / damaged');
     assert.equal(
       (
         await call(
           `/inventory/${inventoryId}/adjust`,
-          { stock: 0, expectedStock: afterRace, reason: 'Sold out', adjustmentKey: randomUUID() },
+          {
+            stock: 0,
+            expectedStock: afterRace - 2,
+            reason: 'Sold out',
+            password,
+            adjustmentKey: randomUUID(),
+          },
           staff,
         )
       ).status,
@@ -247,7 +297,8 @@ test('MySQL API persists the stock lifecycle, rejects unauthorized changes, and 
       'other branch stays unchanged',
     );
     assert.equal(await m.StockMovement.count({ where: { type: 'Adjustment' } }), 3);
-    assert.equal(await m.AuditLog.count(), 10);
+    assert.equal(await m.StockMovement.count({ where: { type: 'Return' } }), 1);
+    assert.equal(await m.AuditLog.count(), 11);
     const pendingStaff = await signIn('pending-staff@test.local');
     const pendingVisitor = await signIn('pending-visitor@test.local');
     const waiting = (await call('/workspace', undefined, pendingStaff)).data;
@@ -354,6 +405,219 @@ test('MySQL API persists the stock lifecycle, rejects unauthorized changes, and 
     state = (await call('/workspace')).data;
     assert.equal(state.products.find((p) => p.id === inventoryId).stock, 0);
     assert.equal(state.user.name, 'Admin');
+    // Dedicated integration API is independent of browser sessions and CSRF.
+    assert.equal((await fetch(base + '/api/integration/v1/health')).status, 401);
+    assert.equal(
+      (await fetch(base + '/api/integration/v1/health', { headers: { Cookie: admin.cookie } }))
+        .status,
+      401,
+    );
+    const credentialInput = { name: 'Quality laptop', source: 'DALICheck', branchIds: [a.id] };
+    assert.equal((await call('/integration-clients', credentialInput, staff)).status, 403);
+    assert.equal(
+      (await call('/integration-clients', { ...credentialInput, branchIds: [9999] })).status,
+      422,
+    );
+    const quality = (await call('/integration-clients', credentialInput)).data;
+    const resolve = (
+      await call('/integration-clients', {
+        ...credentialInput,
+        name: 'Resolve laptop',
+        source: 'DALIResolve',
+      })
+    ).data;
+    const insight = (
+      await call('/integration-clients', {
+        ...credentialInput,
+        name: 'Insight laptop',
+        source: 'DALIInsight',
+      })
+    ).data;
+    const browserState = (await call('/workspace')).data;
+    assert.ok(browserState.connections.clients.every((c) => !c.token && !c.tokenHash));
+    assert.equal(
+      Object.hasOwn((await call('/workspace', undefined, visitor)).data, 'connections'),
+      false,
+    );
+    async function external(path, body, token = quality.token) {
+      const response = await fetch(base + '/api/integration/v1' + path, {
+        method: body ? 'POST' : 'GET',
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        body: body ? JSON.stringify(body) : undefined,
+      });
+      return { status: response.status, data: await response.json() };
+    }
+    assert.equal((await external('/health')).status, 200);
+    const invalidJson = await fetch(base + '/api/integration/v1/stock-movements', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${quality.token}`, 'Content-Type': 'application/json' },
+      body: '{',
+    });
+    assert.equal(invalidJson.status, 400);
+    assert.equal((await invalidJson.json()).error.code, 'INVALID_JSON');
+    assert.equal(
+      (
+        await external(
+          '/health',
+          undefined,
+          quality.token.slice(0, -1) + (quality.token.endsWith('X') ? 'Y' : 'X'),
+        )
+      ).status,
+      401,
+    );
+    assert.equal((await external('/branches')).data.data.length, 1);
+    assert.equal((await external('/branches')).data.data[0].branchCode, 'BR-001');
+    assert.equal((await external('/inventory?branchCode=BR-002')).status, 403);
+    assert.equal((await external('/inventory?branchCode=BR-999')).status, 404);
+    assert.equal((await external('/products?limit=101')).status, 422);
+    assert.equal((await external('/products', undefined, resolve.token)).status, 200);
+    assert.equal((await external('/inventory', undefined, resolve.token)).status, 403);
+    assert.equal(
+      (
+        await call('/inventory', {
+          name: 'Integration test',
+          sku: 'INT-TEST',
+          branch: a.name,
+          stock: 20,
+          reorder: 10,
+          price: 1,
+        })
+      ).status,
+      201,
+    );
+    const removal = {
+      schemaVersion: 1,
+      eventId: 'quality-001',
+      branchCode: 'BR-001',
+      sku: 'INT-TEST',
+      quantityDelta: -5,
+      reasonCode: 'EXPIRED_REMOVAL',
+      sourceReference: 'QC-001',
+      occurredAt: '2026-11-13T02:00:00Z',
+    };
+    assert.equal((await external('/stock-movements', removal, resolve.token)).status, 403);
+    assert.equal(
+      (await external('/stock-movements', { ...removal, branchCode: 'BR-002' })).status,
+      403,
+    );
+    assert.equal(
+      (await external('/stock-movements', { ...removal, quantityDelta: 5 })).status,
+      422,
+    );
+    assert.equal(
+      (await external('/stock-movements', { ...removal, occurredAt: '2026-02-30T02:00:00Z' }))
+        .status,
+      422,
+    );
+    assert.equal(
+      (await external('/stock-movements', { ...removal, customerEmail: 'private@example.com' }))
+        .status,
+      422,
+    );
+    const duplicates = await Promise.all(
+      [1, 2, 3].map(() => external('/stock-movements', removal)),
+    );
+    assert.deepEqual(duplicates.map((r) => r.status).sort(), [200, 200, 201]);
+    assert.ok(duplicates.every((r) => r.data.movementRef === duplicates[0].data.movementRef));
+    assert.equal((await external('/inventory?sku=INT-TEST')).data.data[0].stock, 15);
+    assert.equal((await external('/events/quality-001')).data.state, 'applied');
+    assert.equal(
+      (await external('/stock-movements', { ...removal, quantityDelta: -4 })).status,
+      409,
+    );
+    const rotated = (
+      await call('/integration-clients', { ...credentialInput, name: 'Rotated quality laptop' })
+    ).data;
+    assert.equal(
+      (await external('/stock-movements', removal, rotated.token)).data.duplicate,
+      true,
+      'source-wide deduplication survives token rotation',
+    );
+    const over = { ...removal, eventId: 'quality-over', quantityDelta: -99 };
+    assert.equal((await external('/stock-movements', over)).data.error.code, 'INSUFFICIENT_STOCK');
+    assert.equal((await external('/stock-movements', over)).data.duplicate, true);
+    assert.equal((await external('/events/quality-over')).data.state, 'rejected');
+    const races = await Promise.all(
+      [1, 2].map((i) =>
+        external('/stock-movements', {
+          ...removal,
+          eventId: 'quality-race-' + i,
+          quantityDelta: -10,
+        }),
+      ),
+    );
+    assert.deepEqual(races.map((r) => r.status).sort(), [201, 422]);
+    assert.equal((await external('/inventory?sku=INT-TEST')).data.data[0].stock, 5);
+    assert.equal(await m.StockMovement.count({ where: { type: 'Integration' } }), 2);
+    assert.equal(await m.IntegrationEvent.count({ where: { state: 'applied' } }), 2);
+    assert.equal(await m.IntegrationEvent.count({ where: { state: 'rejected' } }), 2);
+    assert.ok((await external('/stock-movements', undefined, insight.token)).data.data.length > 0);
+    assert.equal(
+      (await external('/stock-movements', { ...removal, eventId: 'insight-write' }, insight.token))
+        .status,
+      403,
+    );
+    assert.equal((await call(`/integration-clients/${quality.client.id}/revoke`, {})).status, 200);
+    assert.equal((await external('/health')).status, 401);
+    assert.equal(
+      (await external('/events/quality-001', undefined, rotated.token)).data.state,
+      'applied',
+    );
+    const { DaliStockClient } = await import('../integrations/dalistock-client.mjs');
+    const portableClient = new DaliStockClient({ baseUrl: base, token: rotated.token });
+    assert.equal((await portableClient.health()).source, 'DALICheck');
+    assert.equal(
+      (await portableClient.inventory({ branchCode: 'BR-001', sku: 'INT-TEST' })).data[0].stock,
+      5,
+    );
+    assert.equal((await portableClient.removeStock(removal)).duplicate, true);
+    const { createIntegrationClient } = await import('../services/integrationService.js');
+    const sharedKey = randomBytes(32).toString('hex');
+    const administrator = await m.User.findOne({ where: { role: 'admin' } });
+    const sharedClient = await createIntegrationClient(
+      administrator,
+      { name: 'Check shared key', source: 'DALICheck', branchIds: [a.id] },
+      sharedKey,
+    );
+    async function apiKeyCall(path, body, key = sharedKey) {
+      const response = await fetch(base + '/api/integration/v1' + path, {
+        method: body ? 'POST' : 'GET',
+        headers: { 'X-API-Key': key, 'Content-Type': 'application/json' },
+        body: body ? JSON.stringify(body) : undefined,
+      });
+      return { status: response.status, data: await response.json() };
+    }
+    const sharedHealth = await apiKeyCall('/health');
+    assert.equal(sharedHealth.status, 200);
+    assert.equal(sharedHealth.data.ok, true);
+    assert.equal(sharedHealth.data.service, 'DALIStock');
+    assert.equal(sharedHealth.data.schemaVersion, 1);
+    assert.equal(
+      (await apiKeyCall('/health', undefined, 'invalid')).data.error.code,
+      'INVALID_API_KEY',
+    );
+    assert.equal((await apiKeyCall('/branches?code=BR-001')).data.data.length, 1);
+    assert.equal((await apiKeyCall('/branches?code=BR-002')).data.error.code, 'SCOPE_FORBIDDEN');
+    const sharedRemoval = await apiKeyCall('/stock-movements', removal);
+    assert.equal(sharedRemoval.data.duplicate, true);
+    assert.equal(sharedRemoval.data.movementReference, sharedRemoval.data.movementRef);
+    assert.equal(sharedRemoval.data.stockBefore, 20);
+    assert.equal(sharedRemoval.data.stockAfter, 15);
+    assert.equal(
+      (await apiKeyCall('/stock-movements/quality-001')).data.movementReference,
+      sharedRemoval.data.movementReference,
+    );
+    assert.equal((await apiKeyCall('/stock-movements', over)).status, 409);
+    assert.equal(
+      (await apiKeyCall('/stock-movements', { ...removal, quantityDelta: 1 })).data.error.code,
+      'VALIDATION_ERROR',
+    );
+    assert.equal((await apiKeyCall('/inventory?sku=MISSING')).data.error.code, 'NOT_FOUND');
+    assert.equal(
+      (await call(`/integration-clients/${sharedClient.client.id}/revoke`, {})).status,
+      200,
+    );
+    assert.equal((await apiKeyCall('/health')).status, 401);
     const logout = await fetch(base + '/logout', {
       method: 'POST',
       redirect: 'manual',

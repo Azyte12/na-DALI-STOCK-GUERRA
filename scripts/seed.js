@@ -35,6 +35,8 @@ try {
     const branches = new Map();
     for (const name of ['Calapan', 'Pinamalayan', 'Roxas']) {
       const [branch] = await Branch.findOrCreate({ where: { name }, transaction });
+      if (!branch.code)
+        await branch.update({ code: `BR-${String(branch.id).padStart(3, '0')}` }, { transaction });
       branches.set(name, branch);
     }
     for (const name of ['Mindoro Wholesale', 'Everyday Distributors'])

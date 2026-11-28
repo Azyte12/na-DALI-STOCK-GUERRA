@@ -19,8 +19,8 @@
           class="mb-2 p-2 border rounded"
           required
         />
-        <button type="submit" class="bg-blue-500 text-white p-2 rounded">Login</button>
-        <a href="/register" class="text-blue-700 mt-2 text-center">
+        <button type="submit" class="bg-[#b21984] text-white p-2 rounded">Login</button>
+        <a href="/register" class="text-[#8e146a] mt-2 text-center">
           Don't have an account? Register
         </a>
       </form>

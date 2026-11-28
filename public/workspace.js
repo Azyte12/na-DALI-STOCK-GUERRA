@@ -13,6 +13,8 @@ const icons = {
   alert: 'm12 3 10 18H2L12 3M12 9v5M12 17h.01',
   check: 'm5 12 4 4L19 6',
   clock: 'M12 8v5l3 2M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0',
+  connections:
+    'M10 13a5 5 0 0 0 7 0l3-3a5 5 0 0 0-7-7l-2 2M14 11a5 5 0 0 0-7 0l-3 3a5 5 0 0 0 7 7l2-2',
   users:
     'M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2M13 3a4 4 0 0 1 0 8M20 21v-2a4 4 0 0 0-3-3.87M13 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0',
 };
@@ -32,7 +34,16 @@ const money = (value) =>
     currency: 'PHP',
     maximumFractionDigits: 0,
   }).format(value);
-let state = { products: [], requests: [], activity: [], branches: [], suppliers: [], user: null };
+let state = {
+  products: [],
+  requests: [],
+  returns: [],
+  activity: [],
+  branches: [],
+  suppliers: [],
+  user: null,
+};
+const adminOnlyPages = ['reports', 'audit', 'users', 'connections'];
 let current = 'overview',
   branch = 'all',
   query = '',
@@ -176,7 +187,7 @@ const pages = {
 function navigation() {
   let pending = state.requests.filter((r) => r.status === 'Pending approval').length;
   $('#navigation').innerHTML = Object.entries(pages)
-    .filter(([key]) => key !== 'users' || state.user?.role === 'admin')
+    .filter(([key]) => !adminOnlyPages.includes(key) || state.user?.role === 'admin')
     .map(
       ([key, [label]], i) => /* HTML */ `
         ${i === 5 ? '<div class="nav-divider"></div>' : ''}
@@ -202,7 +213,7 @@ function navigation() {
 function badge(label) {
   let style = ['In stock', 'Completed', 'Approved', 'Active'].includes(label)
     ? 'success'
-    : ['Out of stock', 'Rejected'].includes(label)
+    : ['Out of stock', 'Rejected', 'Returned', 'Defective / damaged'].includes(label)
       ? 'danger'
       : ['Ordered', 'Partially received'].includes(label)
         ? 'neutral'
@@ -290,7 +301,7 @@ function productRows(list) {
                 canWrite()
                   ? /* HTML */ `
                       <div class="row-actions">
-                        <button class="row-action" data-adjust="${p.id}">Edit stock</button>
+                        <button class="row-action" data-adjust="${p.id}">Adjust stock</button>
                         <button class="row-action" data-request="${p.id}">Replenish ↗</button>
                       </div>
                     `
@@ -493,7 +504,7 @@ function overview() {
         </div>
       </section>
     </div>
-    ${inventoryTable(ps.filter(low), 'Low stock, high priority', 'A little replenishment today. A fuller shelf tomorrow.', true)}${activityCards()}
+    ${inventoryTable(ps.filter(low), 'Low stock, high priority', 'A little replenishment today. A fuller shelf tomorrow.', true)}${state.user?.role === 'admin' ? activityCards() : ''}
   `;
 }
 function toolbar() {
@@ -529,33 +540,119 @@ function filteredProducts() {
         (stockFilter === 'out' && p.stock === 0)),
   );
 }
+function returnShipmentsTable() {
+  const list = (state.returns || []).filter((ret) => branch === 'all' || ret.branch === branch);
+  const returnableOrders = requests().filter(
+    (r) =>
+      ['Ordered', 'Partially received', 'Completed'].includes(r.status) &&
+      r.quantity - (r.returned || 0) > 0,
+  );
+  return /* HTML */ `
+    <section class="panel table-panel activity-panel">
+      <div class="panel-heading">
+        <div>
+          <h2>Return shipments</h2>
+          <p>
+            Defective deliveries, damaged goods, and shipments missing or not reaching the quoted
+            order.
+          </p>
+        </div>
+        <div class="row-actions">
+          <span class="subtle-tag">${list.length} returns</span>
+          ${
+            canWrite() && returnableOrders.length
+              ? '<button class="button" id="new-return">＋ Return shipment</button>'
+              : ''
+          }
+        </div>
+      </div>
+      <div class="table-scroll">
+        <table>
+          <thead>
+            <tr>
+              <th>Return / PO</th>
+              <th>Branch</th>
+              <th>Issue type</th>
+              <th>Quantity</th>
+              <th>Supplier</th>
+              <th>Reason & recorded</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${
+              list
+                .map(
+                  (ret) => /* HTML */ `
+                    <tr>
+                      <td>
+                        <div class="product-cell">
+                          <div>
+                            <strong>
+                              ${escapeHTML(ret.id)} ·
+                              ${escapeHTML(ret.poNumber || ret.requestId || '')}
+                            </strong>
+                            <small>${escapeHTML(ret.productName)}</small>
+                          </div>
+                        </div>
+                      </td>
+                      <td>${escapeHTML(ret.branch)}</td>
+                      <td>${badge(ret.issueType)}</td>
+                      <td>${ret.quantity} units</td>
+                      <td>${escapeHTML(ret.supplier)}</td>
+                      <td>
+                        ${escapeHTML(ret.reason)}
+                        <small style="display:block;margin-top:4px">${timeLabel(ret.time)}</small>
+                      </td>
+                    </tr>
+                  `,
+                )
+                .join('') ||
+              '<tr><td colspan="6" class="empty">No return shipments recorded for this branch view.</td></tr>'
+            }
+          </tbody>
+        </table>
+      </div>
+    </section>
+  `;
+}
 function requestTable() {
   let rs = requests();
   if (current === 'purchasing')
     rs = rs.filter((r) =>
-      ['Approved', 'Ordered', 'Partially received', 'Completed'].includes(r.status),
+      ['Approved', 'Ordered', 'Partially received', 'Completed', 'Returned'].includes(r.status),
     );
   if (current === 'receiving')
-    rs = rs.filter((r) => ['Ordered', 'Partially received', 'Completed'].includes(r.status));
-  const action = (r) =>
-    !canWrite()
-      ? '—'
-      : state.user.role !== 'admin' && ['Pending approval', 'Approved'].includes(r.status)
-        ? 'Administrator action'
-        : r.status === 'Pending approval'
-          ? /* HTML */ `
-              <button class="row-action" data-approve="${r.id}">Approve</button>
-              <button class="row-action" data-reject="${r.id}">Reject</button>
-            `
-          : r.status === 'Approved'
-            ? /* HTML */ `
-                <button class="row-action" data-order="${r.id}">Create PO ↗</button>
-              `
-            : ['Ordered', 'Partially received'].includes(r.status)
-              ? /* HTML */ `
-                  <button class="row-action" data-receive="${r.id}">Receive goods ↗</button>
-                `
-              : '—';
+    rs = rs.filter((r) =>
+      ['Ordered', 'Partially received', 'Completed', 'Returned'].includes(r.status),
+    );
+  const action = (r) => {
+    if (!canWrite()) return '—';
+    if (state.user.role !== 'admin' && ['Pending approval', 'Approved'].includes(r.status))
+      return 'Administrator action';
+    if (r.status === 'Pending approval')
+      return /* HTML */ `
+        <div class="row-actions">
+          <button class="row-action" data-approve="${r.id}">Approve</button>
+          <button class="row-action" data-reject="${r.id}">Reject</button>
+        </div>
+      `;
+    if (r.status === 'Approved')
+      return /* HTML */ `
+        <button class="row-action" data-order="${r.id}">Create PO ↗</button>
+      `;
+    if (['Ordered', 'Partially received'].includes(r.status))
+      return /* HTML */ `
+        <div class="row-actions">
+          <button class="row-action" data-receive="${r.id}">Receive goods ↗</button>
+          <button class="row-action" data-return="${r.id}">Return shipment ↗</button>
+        </div>
+      `;
+    if (r.status === 'Completed' && current === 'receiving' && r.quantity - (r.returned || 0) > 0)
+      return /* HTML */ `
+        <button class="row-action" data-return="${r.id}">Return shipment ↗</button>
+      `;
+    return '—';
+  };
   return /* HTML */ `
     ${statCards()}
     <section class="panel table-panel">
@@ -563,7 +660,11 @@ function requestTable() {
         <div>
           <h2>${pages[current][0]} records</h2>
           <p>
-            ${current === 'receiving' ? 'Record actual accepted units. Partial deliveries remain open.' : 'Follow each request from approval to delivery.'}
+            ${
+              current === 'receiving'
+                ? 'Record accepted units or file a return shipment if a delivery has defects or is missing units from the quoted order.'
+                : 'Follow each request from approval to delivery.'
+            }
           </p>
         </div>
         <span class="subtle-tag">${rs.length} records</span>
@@ -600,7 +701,9 @@ function requestTable() {
                       <td>${escapeHTML(p.branch)}</td>
                       <td>
                         ${r.quantity} units
-                        <small style="display:block;margin-top:5px">${r.received} received</small>
+                        <small style="display:block;margin-top:5px">
+                          ${r.received} received${r.returned ? ` · ${r.returned} returned` : ''}
+                        </small>
                       </td>
                       <td>${escapeHTML(r.supplier)}</td>
                       <td>${badge(r.status)}</td>
@@ -615,6 +718,7 @@ function requestTable() {
         </table>
       </div>
     </section>
+    ${current === 'receiving' ? returnShipmentsTable() : ''}
   `;
 }
 function branchesView() {
@@ -790,7 +894,7 @@ function accessNotice() {
     return '<p class="read-only-note" role="status"><strong>Branch assignment pending.</strong> Your account is signed in, but no branch has been assigned. Ask an administrator to open Users and assign your branch, then click Refresh data.</p>';
   }
   if (state.user?.role === 'visitors') {
-    return '<p class="read-only-note">Visitor access: you can view inventory, requests and activity for your assigned branch. Editing requires a staff or administrator account.</p>';
+    return '<p class="read-only-note">Visitor access: you can view inventory and requests for your assigned branch. Editing requires a staff or administrator account.</p>';
   }
   return '';
 }
@@ -853,9 +957,186 @@ function editUserAccess(id) {
       }),
   );
 }
+pages.connections = [
+  'Connections',
+  'Connect the DALITrack modules.',
+  'Manage branch-scoped credentials and received stock events.',
+];
+function connectionsView() {
+  const data = state.connections || { clients: [], events: [] };
+  return /* HTML */ `
+    <p class="inventory-hint">
+      Other laptops use this laptop’s LAN address. A credential authorizes an API caller; the other
+      application must still use that API. Tokens stay on the calling server.
+    </p>
+    <section class="panel table-panel">
+      <div class="panel-heading">
+        <div>
+          <h2>Module credentials</h2>
+          <p>
+            Resolve can read catalog/branches; Check can read inventory and submit approved
+            removals.
+          </p>
+        </div>
+        <button class="button primary" id="create-connection">＋ Add connection</button>
+      </div>
+      <div class="table-scroll">
+        <table>
+          <thead>
+            <tr>
+              <th>Module / label</th>
+              <th>Branches</th>
+              <th>Permissions</th>
+              <th>Last API use</th>
+              <th>Action</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${
+              data.clients
+                .map(
+                  (client) => /* HTML */ `
+                    <tr>
+                      <td>
+                        <strong>${escapeHTML(client.source)}</strong>
+                        <small style="display:block">${escapeHTML(client.name)}</small>
+                      </td>
+                      <td>
+                        ${escapeHTML(client.branchIds.map((id) => state.branches.find((b) => b.id === id)?.name || id).join(', '))}
+                      </td>
+                      <td>${escapeHTML(client.scopes.join(', '))}</td>
+                      <td>
+                        ${client.active ? (client.lastUsedAt ? timeLabel(client.lastUsedAt) : 'Not used yet') : 'Revoked'}
+                      </td>
+                      <td>
+                        ${
+                          client.active
+                            ? /* HTML */ `
+                                <button class="row-action" data-revoke-client="${client.id}">
+                                  Revoke token
+                                </button>
+                              `
+                            : 'Inactive'
+                        }
+                      </td>
+                    </tr>
+                  `,
+                )
+                .join('') ||
+              '<tr><td colspan="5" class="empty">No module credentials yet.</td></tr>'
+            }
+          </tbody>
+        </table>
+      </div>
+    </section>
+    <section class="panel table-panel activity-panel">
+      <div class="panel-heading">
+        <div>
+          <h2>Received integration events</h2>
+          <p>Saved outcomes; duplicate retries do not create extra rows.</p>
+        </div>
+      </div>
+      <div class="table-scroll">
+        <table>
+          <thead>
+            <tr>
+              <th>Source / event</th>
+              <th>Outcome</th>
+              <th>Stock change</th>
+              <th>Reference</th>
+              <th>Recorded</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${
+              data.events
+                .map(
+                  (event) => /* HTML */ `
+                    <tr>
+                      <td>
+                        ${escapeHTML(event.source)}
+                        <small style="display:block">${escapeHTML(event.eventId)}</small>
+                      </td>
+                      <td>${escapeHTML(event.state)}</td>
+                      <td>
+                        ${event.state === 'applied' ? escapeHTML(`${event.result.branchCode} · ${event.result.sku}: ${event.result.beforeStock} → ${event.result.afterStock}`) : escapeHTML(event.result?.error?.message || 'Pending')}
+                      </td>
+                      <td>${escapeHTML(event.result?.movementRef || '—')}</td>
+                      <td>${timeLabel(event.createdAt)}</td>
+                    </tr>
+                  `,
+                )
+                .join('') ||
+              '<tr><td colspan="5" class="empty">No stock events received. Refresh after testing a connection.</td></tr>'
+            }
+          </tbody>
+        </table>
+      </div>
+    </section>
+  `;
+}
+function createConnection() {
+  showModal(
+    'Add module connection',
+    field(
+      'Module',
+      '<select name="source"><option>DALICheck</option><option>DALIResolve</option><option>DALIAudit</option><option>DALIInsight</option></select>',
+    ) +
+      field(
+        'Connection label',
+        '<input name="name" maxlength="80" placeholder="e.g. DALICheck defense laptop" required>',
+      ) +
+      field(
+        'Allowed branch',
+        '<select name="branchId">' +
+          state.branches
+            .map(
+              (b) =>
+                '<option value="' +
+                b.id +
+                '">' +
+                escapeHTML(b.name) +
+                ' · ' +
+                escapeHTML(b.code || '') +
+                '</option>',
+            )
+            .join('') +
+          '</select>',
+      ) +
+      '<p class="form-note">Only DALICheck can submit removals. Save the generated token privately in that module’s server environment.</p>',
+    'Create credential',
+    async (data) => {
+      const result = await api('/api/integration-clients', {
+        source: data.get('source'),
+        name: data.get('name'),
+        branchIds: [Number(data.get('branchId'))],
+      });
+      await loadWorkspace();
+      showModal(
+        'Copy the server token',
+        '<p class="form-note">Shown once. Do not paste into browser code or public documents.</p>' +
+          field(
+            'Bearer token',
+            '<textarea rows="5" readonly>' + escapeHTML(result.token) + '</textarea>',
+          ),
+        '',
+        null,
+      );
+      return false;
+    },
+  );
+}
+function revokeConnection(id) {
+  showModal(
+    'Revoke connection?',
+    '<p class="form-note">This credential will stop working. Existing stock history is preserved.</p>',
+    'Revoke token',
+    () => persist('/api/integration-clients/' + encodeURIComponent(id) + '/revoke', {}),
+  );
+}
 function render() {
-  if (current === 'users' && state.user?.role !== 'admin') current = 'overview';
-  $('#new-request').hidden = !canWrite() || current === 'users';
+  if (adminOnlyPages.includes(current) && state.user?.role !== 'admin') current = 'overview';
+  $('#new-request').hidden = !canWrite() || adminOnlyPages.includes(current);
   navigation();
   const [label, title, description] = pages[current];
   $('#breadcrumb').textContent = label;
@@ -869,7 +1150,7 @@ function render() {
         ? /* HTML */ `
             <p class="inventory-hint">
               Update branch quantities after sales, damage, or a physical count using
-              <strong>Edit stock</strong>
+              <strong>Adjust stock</strong>
               . Delivery quantities are added through Receiving.
             </p>
             ${toolbar()}${inventoryTable(filteredProducts(), 'Branch inventory', 'Everyday essentials, with stock levels you can act on.')}
@@ -882,7 +1163,9 @@ function render() {
               ? reportsView()
               : current === 'users'
                 ? usersView()
-                : auditView());
+                : current === 'connections'
+                  ? connectionsView()
+                  : auditView());
 }
 let modalAction = null;
 function showModal(title, body, submit, action) {
@@ -898,43 +1181,224 @@ function showModal(title, body, submit, action) {
 const field = (label, control) => /* HTML */ `
   <label class="form-field">${label}${control}</label>
 `;
+function restockItemSummaryHTML(p) {
+  if (!p) {
+    return '<div class="restock-summary empty-summary">No matching items found. Try adjusting your search or branch filter.</div>';
+  }
+  const suggested = Math.max(p.reorder * 2 - p.stock, p.reorder, 10);
+  return /* HTML */ `
+    <div class="restock-summary">
+      <div class="restock-summary-head">
+        <span class="product-icon">${escapeHTML(p.emoji || '📦')}</span>
+        <div>
+          <strong>${escapeHTML(p.name)}</strong>
+          <small>
+            ${escapeHTML(p.sku)} · ${escapeHTML(p.size || 'Each')} ·
+            ${escapeHTML(p.category || 'General')}
+          </small>
+        </div>
+        ${badge(status(p))}
+      </div>
+      <div class="restock-summary-metrics">
+        <div>
+          <span>Branch</span>
+          <strong>${escapeHTML(p.branch)}</strong>
+        </div>
+        <div>
+          <span>Current stock</span>
+          <strong>${p.stock} units</strong>
+        </div>
+        <div>
+          <span>Reorder level</span>
+          <strong>${p.reorder} units</strong>
+        </div>
+        <div>
+          <span>Suggested restock</span>
+          <strong>${suggested} units</strong>
+        </div>
+      </div>
+    </div>
+  `;
+}
+function restockProductLabel(p) {
+  if (!p) return 'Search by product name, SKU, category, or branch…';
+  return `${p.name} (${p.sku}) · ${p.branch} — ${p.stock} on hand / reorder ${p.reorder}`;
+}
+function restockProductOptionsHTML(list, selectedId) {
+  if (!list.length) {
+    return '<div class="search-drop-empty">No matching items found</div>';
+  }
+  return list
+    .map(
+      (p) => /* HTML */ `
+        <button
+          type="button"
+          class="search-drop-item ${p.id === Number(selectedId) ? 'selected' : ''}"
+          data-restock-item="${p.id}"
+          role="option"
+          aria-selected="${p.id === Number(selectedId)}"
+        >
+          <span class="product-icon">${escapeHTML(p.emoji || '📦')}</span>
+          <span class="search-drop-item-main">
+            <strong>${escapeHTML(p.name)} (${escapeHTML(p.sku)})</strong>
+            <small>${escapeHTML(p.branch)} — ${p.stock} on hand / reorder ${p.reorder}</small>
+          </span>
+          ${badge(status(p))}
+        </button>
+      `,
+    )
+    .join('');
+}
+function filterRestockProducts(branchVal, statusVal, searchVal) {
+  const q = String(searchVal || '')
+    .trim()
+    .toLowerCase();
+  return state.products.filter(
+    (p) =>
+      (branchVal === 'all' || p.branch === branchVal) &&
+      (statusVal === 'all' ||
+        (statusVal === 'low' && low(p)) ||
+        (statusVal === 'out' && p.stock === 0)) &&
+      (!q ||
+        `${p.name} ${p.sku} ${p.category || ''} ${p.branch} ${p.size || ''}`
+          .toLowerCase()
+          .includes(q)),
+  );
+}
+function syncRestockModal(changedTargetId) {
+  const branchEl = $('#restock-branch');
+  const statusEl = $('#restock-status');
+  const searchEl = $('#restock-search');
+  const productEl = $('#restock-product');
+  const listEl = $('#restock-drop-list');
+  const summaryEl = $('#restock-item-summary');
+  const countEl = $('#restock-match-count');
+  if (!productEl || !summaryEl) return;
+  const previousId = Number(productEl.value);
+  const matches = filterRestockProducts(
+    branchEl ? branchEl.value : 'all',
+    statusEl ? statusEl.value : 'all',
+    searchEl ? searchEl.value : '',
+  );
+  const activeProduct = matches.find((p) => p.id === previousId) || matches[0] || null;
+  if (listEl) listEl.innerHTML = restockProductOptionsHTML(matches, activeProduct?.id);
+  if (activeProduct) {
+    productEl.value = String(activeProduct.id);
+    if (searchEl) searchEl.placeholder = restockProductLabel(activeProduct);
+  } else {
+    productEl.value = '';
+    if (searchEl) searchEl.placeholder = 'No matching items found';
+  }
+  if (countEl) countEl.textContent = `${matches.length} of ${state.products.length} items shown`;
+  summaryEl.innerHTML = restockItemSummaryHTML(activeProduct);
+  if (changedTargetId === 'restock-search' && listEl) listEl.hidden = false;
+}
+function selectRestockItem(productId) {
+  const p = productById(productId);
+  if (!p) return;
+  const productEl = $('#restock-product');
+  const searchEl = $('#restock-search');
+  const listEl = $('#restock-drop-list');
+  const summaryEl = $('#restock-item-summary');
+  const branchEl = $('#restock-branch');
+  const statusEl = $('#restock-status');
+  const countEl = $('#restock-match-count');
+  if (productEl) productEl.value = String(p.id);
+  if (searchEl) {
+    searchEl.value = '';
+    searchEl.placeholder = restockProductLabel(p);
+  }
+  const matches = filterRestockProducts(
+    branchEl ? branchEl.value : 'all',
+    statusEl ? statusEl.value : 'all',
+    '',
+  );
+  if (listEl) {
+    listEl.innerHTML = restockProductOptionsHTML(matches, p.id);
+    listEl.hidden = true;
+  }
+  if (countEl) countEl.textContent = `${matches.length} of ${state.products.length} items shown`;
+  if (summaryEl) summaryEl.innerHTML = restockItemSummaryHTML(p);
+}
 function requestModal(id) {
-  const list = products();
   if (!canWrite()) return toast('Your account has read-only access.');
-  if (!list.length) return toast('Add a product to this branch first.');
+  if (!state.products.length) return toast('Add a product to this branch first.');
   if (!state.suppliers.length) return toast('Add suppliers to the database first.');
+  const preselected = id ? productById(id) : null;
+  const initialBranch = preselected ? preselected.branch : branch;
+  let initialList = filterRestockProducts(initialBranch, 'all', '');
+  if (!initialList.length) initialList = state.products;
+  const activeProduct = preselected || initialList[0];
   showModal(
-    'New replenishment request',
-    '<p class="form-note">Choose a product and quantity. Requests go to administrator approval before purchasing.</p>' +
+    'Restock branch items',
+    '<p class="form-note">Search and filter by branch or stock level to find the item being restocked. Requests go to administrator approval before purchasing.</p>' +
+      '<div class="restock-filter-grid">' +
       field(
-        'Product / branch',
-        '<select name="productId">' +
-          list
+        'Branch option',
+        '<select id="restock-branch" name="branch">' +
+          '<option value="all"' +
+          (initialBranch === 'all' ? ' selected' : '') +
+          '>All accessible branches</option>' +
+          state.branches
             .map(
-              (p) =>
+              (b) =>
                 '<option value="' +
-                p.id +
-                '" ' +
-                (p.id === Number(id) ? 'selected' : '') +
+                escapeHTML(b.name) +
+                '"' +
+                (initialBranch === b.name ? ' selected' : '') +
                 '>' +
-                escapeHTML(p.name) +
-                ' · ' +
-                escapeHTML(p.branch) +
+                escapeHTML(b.name) +
                 '</option>',
             )
             .join('') +
           '</select>',
       ) +
       field(
+        'Stock filter',
+        '<select id="restock-status" name="stockStatus">' +
+          '<option value="all">All stock levels</option>' +
+          '<option value="low">Needs restocking (low / out)</option>' +
+          '<option value="out">Out of stock only</option>' +
+          '</select>',
+      ) +
+      '</div>' +
+      '<div class="form-field">' +
+      '<span class="restock-field-head"><span>Item being restocked</span><small id="restock-match-count">' +
+      initialList.length +
+      ' of ' +
+      state.products.length +
+      ' items shown</small></span>' +
+      '<div class="search-drop" id="restock-search-drop">' +
+      '<input type="hidden" id="restock-product" name="productId" value="' +
+      activeProduct.id +
+      '">' +
+      '<div class="search-drop-control">' +
+      icon('search') +
+      '<input id="restock-search" name="search" type="search" placeholder="' +
+      escapeHTML(restockProductLabel(activeProduct)) +
+      '" autocomplete="off" aria-label="Search item being restocked">' +
+      '<button type="button" class="search-drop-toggle" id="restock-drop-toggle" aria-label="Toggle item list">▾</button>' +
+      '</div>' +
+      '<div id="restock-drop-list" class="search-drop-list" role="listbox" hidden>' +
+      restockProductOptionsHTML(initialList, activeProduct.id) +
+      '</div>' +
+      '</div>' +
+      '</div>' +
+      '<div id="restock-item-summary">' +
+      restockItemSummaryHTML(activeProduct) +
+      '</div>' +
+      '<div class="restock-filter-grid">' +
+      field(
         'Quantity requested',
-        '<input name="quantity" type="number" min="1" max="100000" step="1" value="30" required>',
+        '<input id="restock-quantity" name="quantity" type="number" min="1" max="100000" step="1" value="30" required>',
       ) +
       field(
         'Supplier',
-        '<select name="supplier">' +
+        '<select id="restock-supplier" name="supplier">' +
           state.suppliers.map((s) => '<option>' + escapeHTML(s.name) + '</option>').join('') +
           '</select>',
-      ),
+      ) +
+      '</div>',
     'Submit request',
     (data) =>
       persist('/api/requests', {
@@ -947,7 +1411,8 @@ function requestModal(id) {
 function receiveModal(id) {
   const r = state.requests.find((r) => r.id === id),
     p = productById(r.productId),
-    remaining = r.quantity - r.received;
+    returned = r.returned || 0,
+    remaining = r.quantity - r.received - returned;
   const receiptKey = crypto.randomUUID();
   showModal(
     'Receive delivery',
@@ -959,7 +1424,9 @@ function receiveModal(id) {
       r.received +
       ' of ' +
       r.quantity +
-      ' units received. Only accepted units increase inventory.</p>' +
+      ' units received' +
+      (returned ? ' (' + returned + ' returned)' : '') +
+      '. Only accepted units increase inventory. Use Return shipment if any items have defects or are missing from the quoted order.</p>' +
       field(
         'Accepted units in this delivery',
         '<input name="received" type="number" min="1" max="' +
@@ -976,13 +1443,94 @@ function receiveModal(id) {
       }),
   );
 }
+function returnModal(id) {
+  if (!canWrite()) return toast('Your account has read-only access.');
+  const eligible = requests().filter(
+    (req) =>
+      ['Ordered', 'Partially received', 'Completed'].includes(req.status) &&
+      req.quantity - (req.returned || 0) > 0,
+  );
+  const r = id ? state.requests.find((req) => req.id === id) : eligible[0];
+  if (!r) return toast('No eligible deliveries available for a return shipment.');
+  const p = productById(r.productId),
+    returned = r.returned || 0,
+    maxReturnable = r.quantity - returned,
+    unreceived = Math.max(0, r.quantity - r.received - returned),
+    defaultQty = unreceived > 0 ? unreceived : Math.min(1, maxReturnable),
+    returnKey = crypto.randomUUID();
+  showModal(
+    'Record return shipment',
+    '<p class="form-note">' +
+      'Use a return shipment when a delivery has defective/damaged units or is missing items and not reaching the quoted order (' +
+      r.quantity +
+      ' units quoted · ' +
+      r.received +
+      ' received' +
+      (returned ? ' · ' + returned + ' returned' : '') +
+      ').</p>' +
+      field(
+        'Delivery / purchase order',
+        '<select name="requestId" id="return-request-id">' +
+          (id ? [r] : eligible)
+            .map((req) => {
+              const prod = productById(req.productId);
+              const rem = req.quantity - (req.returned || 0);
+              return (
+                '<option value="' +
+                escapeHTML(req.id) +
+                '"' +
+                (req.id === r.id ? ' selected' : '') +
+                '>' +
+                escapeHTML(req.poNumber || req.id) +
+                ' · ' +
+                escapeHTML(prod.name) +
+                ' (' +
+                escapeHTML(prod.branch) +
+                ') — up to ' +
+                rem +
+                ' units</option>'
+              );
+            })
+            .join('') +
+          '</select>',
+      ) +
+      field(
+        'Issue type',
+        '<select name="issueType">' +
+          '<option value="Defective / damaged">Defective / damaged delivery</option>' +
+          '<option value="Missing / below quoted order">Missing / not reaching quoted order</option>' +
+          '<option value="Wrong item delivered">Wrong item delivered</option>' +
+          '</select>',
+      ) +
+      field(
+        'Affected quantity (units)',
+        '<input name="quantity" id="return-quantity" type="number" min="1" max="' +
+          maxReturnable +
+          '" step="1" value="' +
+          defaultQty +
+          '" required>',
+      ) +
+      field(
+        'Return / discrepancy reason',
+        '<textarea name="reason" rows="3" maxlength="200" placeholder="Describe the defects found or the missing units compared to the quoted order" required></textarea>',
+      ),
+    'Record return shipment',
+    (data) =>
+      persist('/api/requests/' + encodeURIComponent(data.get('requestId') || r.id) + '/return', {
+        quantity: Number(data.get('quantity')),
+        issueType: data.get('issueType') || 'Defective / damaged',
+        reason: data.get('reason'),
+        returnKey,
+      }),
+  );
+}
 function adjustStockModal(id) {
   const p = productById(id);
   if (!p || !canWrite()) return;
   const expectedStock = p.stock,
     adjustmentKey = crypto.randomUUID();
   showModal(
-    'Edit branch stock',
+    'Adjust branch stock',
     '<p class="form-note">' +
       escapeHTML(p.name) +
       ' · ' +
@@ -1003,13 +1551,18 @@ function adjustStockModal(id) {
         'Reason for adjustment',
         '<textarea name="reason" rows="3" maxlength="200" placeholder="e.g. Daily count after sales, damaged items, or count correction" required></textarea>',
       ) +
-      '<p class="form-note">Enter the actual remaining count for this branch. The change and reason will be recorded in Activity log. Use Receiving for purchase-order deliveries.</p>',
-    'Save stock count',
+      field(
+        'Authorization password',
+        '<input name="password" type="password" maxlength="128" autocomplete="current-password" placeholder="Enter your password to authorize adjustment" required>',
+      ) +
+      '<p class="form-note">Password authorization is required before adjusting stock. Enter the actual remaining count for this branch. Use Receiving for purchase-order deliveries.</p>',
+    'Authorize & adjust stock',
     (data) =>
       persist('/api/inventory/' + p.id + '/adjust', {
         stock: Number(data.get('stock')),
         expectedStock,
         reason: data.get('reason'),
+        password: data.get('password'),
         adjustmentKey,
       }),
   );
@@ -1118,16 +1671,29 @@ function exportCSV() {
   toast('Inventory report exported.');
 }
 document.addEventListener('click', (event) => {
-  const target = event.target.closest('button,[data-branch]');
+  const dropList = $('#restock-drop-list');
+  if (dropList && !dropList.hidden && !event.target.closest('#restock-search-drop')) {
+    dropList.hidden = true;
+  }
+  if (event.target.id === 'restock-search') {
+    if (dropList) dropList.hidden = false;
+    return;
+  }
+  const target = event.target.closest('button,[data-branch],[data-restock-item]');
   if (!target) return;
   const d = target.dataset;
-  if (d.request) requestModal(d.request);
+  if (d.restockItem) selectRestockItem(d.restockItem);
+  else if (target.id === 'restock-drop-toggle') {
+    if (dropList) dropList.hidden = !dropList.hidden;
+  } else if (d.request) requestModal(d.request);
+  else if (d.revokeClient) revokeConnection(d.revokeClient);
   else if (d.access) editUserAccess(d.access);
   else if (d.adjust) adjustStockModal(d.adjust);
   else if (d.approve) transition(d.approve, 'Pending approval', 'Approved');
   else if (d.reject) transition(d.reject, 'Pending approval', 'Rejected');
   else if (d.order) transition(d.order, 'Approved', 'Ordered');
   else if (d.receive) receiveModal(d.receive);
+  else if (d.return) returnModal(d.return);
   else if (d.branch) {
     branch = d.branch;
     $('#branch').value = branch;
@@ -1136,11 +1702,13 @@ document.addEventListener('click', (event) => {
     render();
   } else if (['retry-load', 'refresh-data'].includes(target.id)) refreshWorkspace();
   else if (target.id === 'new-request') requestModal();
+  else if (target.id === 'new-return') returnModal();
   else if (target.id === 'review-alerts' || target.id === 'notifications') {
     stockFilter = 'low';
     location.hash = 'inventory';
     render();
-  } else if (target.id === 'add-product') addProduct();
+  } else if (target.id === 'create-connection') createConnection();
+  else if (target.id === 'add-product') addProduct();
   else if (target.id === 'export') exportCSV();
   else if (['close-modal', 'cancel-modal'].includes(target.id)) $('#modal').close();
   else if (target.id === 'menu-toggle') $('#sidebar').classList.toggle('open');
@@ -1155,7 +1723,7 @@ document.addEventListener('click', (event) => {
         ${[
           [
             'Review & update inventory',
-            'Use the branch selector to find products. Choose Edit stock to record the remaining quantity after sales, damage, or a physical count.',
+            'Use the branch selector to find products. Choose Adjust stock and authorize with your password to record the remaining quantity after sales, damage, or a physical count.',
           ],
           [
             'Request & approve',
@@ -1166,8 +1734,8 @@ document.addEventListener('click', (event) => {
             'Open Purchase orders and create a PO from an approved request. Orders are saved in the database; suppliers are not contacted automatically.',
           ],
           [
-            'Receive & review',
-            'Record accepted units in Receiving. Inventory increases and Activity log records the change.',
+            'Receive & return shipments',
+            'Record accepted units in Receiving, or record a return shipment if a delivery has defects or is missing items from the quoted order.',
           ],
         ]
           .map(
@@ -1186,6 +1754,20 @@ document.addEventListener('click', (event) => {
       '',
       null,
     );
+});
+$('#modal-form').addEventListener('focusin', (event) => {
+  if (event.target.id === 'restock-search') {
+    const dropList = $('#restock-drop-list');
+    if (dropList) dropList.hidden = false;
+  }
+});
+$('#modal-form').addEventListener('input', (event) => {
+  if (event.target.id === 'restock-search') syncRestockModal('restock-search');
+});
+$('#modal-form').addEventListener('change', (event) => {
+  if (['restock-branch', 'restock-status'].includes(event.target.id)) {
+    syncRestockModal(event.target.id);
+  }
 });
 $('#modal-form').addEventListener('submit', async (event) => {
   event.preventDefault();

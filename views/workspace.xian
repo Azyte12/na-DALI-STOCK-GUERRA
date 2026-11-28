@@ -3,18 +3,21 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <meta name="theme-color" content="#e6007e" />
+    <meta name="theme-color" content="#b21984" />
     <title>{{title}}</title>
-    <link rel="stylesheet" href="/workspace.css?v=readable-stock" />
-    <script src="/workspace.js?v=readable-stock" defer></script>
+    <link rel="stylesheet" href="/workspace.css?v=search-drop" />
+    <script src="/workspace.js?v=search-drop" defer></script>
   </head>
   <body>
     <aside class="sidebar" id="sidebar">
       <a class="brand" href="#overview" aria-label="DALIStock home">
-        <span class="brand-mark">
-          DALI
-          <span>EVERYDAY GROCERY</span>
-        </span>
+        <img
+          class="dali-logo"
+          src="/images/dali-logo.png"
+          alt="DALI Everyday Grocery"
+          width="110"
+          height="182"
+        />
         <span class="brand-word">
           Stock
           <span>Inventory workspace</span>

@@ -16,6 +16,8 @@
     "xian": "nodemon index.js",
     "migrate": "node migrate.js",
     "seed": "node scripts/seed.js",
+    "integration:setup": "node scripts/setup-integrations.js",
+    "integration:demo": "node scripts/demo-integration.js",
     "test:db": "node --test tests/database.integration.cjs",
     "create:model": "node create.js model",
     "create:controller": "node create.js controller",
