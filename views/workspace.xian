@@ -5,8 +5,8 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="theme-color" content="#b21984" />
     <title>{{title}}</title>
-    <link rel="stylesheet" href="/workspace.css?v=search-drop" />
-    <script src="/workspace.js?v=search-drop" defer></script>
+    <link rel="stylesheet" href="/workspace.css?v=ec2-uuid-fix" />
+    <script src="/workspace.js?v=ec2-uuid-fix" defer></script>
   </head>
   <body>
     <aside class="sidebar" id="sidebar">
