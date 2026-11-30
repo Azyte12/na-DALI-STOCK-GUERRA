@@ -26,13 +26,15 @@
 import { User } from '../models/userModel.js';
 import { hashPassword, verifyPassword } from '../services/passwords.js';
 import { csrfToken } from '../middleware/workspaceAuth.js';
-const renderAuth = (req, res, register = false, error = null, status = 200) =>
-  res.status(status).render('auth', {
+const renderAuth = (req, res, register = false, error = null, status = 200) => {
+  res.set('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+  return res.status(status).render('auth', {
     title: register ? 'Create account | DALIStock' : 'Sign in | DALIStock',
     register,
     error,
     csrfToken: csrfToken(req),
   });
+};
 export const loginPage = (req, res) => renderAuth(req, res);
 export const registerPage = (req, res) => renderAuth(req, res, true);
 export const forgotPasswordPage = (req, res) =>

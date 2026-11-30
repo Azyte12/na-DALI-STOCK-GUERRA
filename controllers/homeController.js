@@ -23,5 +23,6 @@
     SOFTWARE.
     */
 export const homePage = (req, res) => {
+  res.set('Cache-Control', 'no-store, no-cache, must-revalidate, private');
   res.render('workspace', { title: 'DALIStock | Operations workspace' });
 };
